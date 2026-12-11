@@ -98,7 +98,7 @@ def reconcile(db, posts):
         db.execute('INSERT OR REPLACE INTO snapshots VALUES (?,?,?,?,?,?)',(post['id'],post['channelId'],cid,post['status'],json.dumps(post.get('metrics')),time.time()))
     db.commit()
 
-def slots(now, posts, hours=(12,19), horizon=4):
+def slots(now, posts, hours=(12,19), horizon=6):
     occupied={datetime.fromisoformat(p['dueAt'].replace('Z','+00:00')).astimezone(TZ).isoformat() for p in posts if p.get('dueAt') and p['status'] in ('scheduled','sending')}
     daily=Counter(datetime.fromisoformat(p['dueAt'].replace('Z','+00:00')).astimezone(TZ).date() for p in posts if p.get('dueAt') and p['status'] in ('scheduled','sending','sent'))
     for offset in range(horizon):
@@ -108,8 +108,9 @@ def slots(now, posts, hours=(12,19), horizon=4):
             if at>now+timedelta(hours=1) and at.isoformat() not in occupied and daily[day]<2:
                 daily[day]+=1;yield at.astimezone(timezone.utc).isoformat()
 
-def replenish(db,api,config,now=None,root=RUNTIME):
+def replenish(db,api,config,now=None,root=RUNTIME,smoke=False):
     now=now or datetime.now(timezone.utc)
+    api.monthly_budget=800*max(1,min(len(config.get('channel_ids',[])),3))
     org=config.get('organization_id')
     if not org: raise BufferError('No authorized Buffer organization configured')
     orgs=api.organizations();orgdata=next((x for x in orgs if x['id']==org),None)
@@ -132,8 +133,13 @@ def replenish(db,api,config,now=None,root=RUNTIME):
         cp=[p for p in posts if p['channelId']==channel['id']]
         if db.execute("SELECT 1 FROM deliveries WHERE channel_id=? AND status IN ('submitting','unknown')",(channel['id'],)).fetchone():
             event(db,'blocked',channel['id']+': unresolved write; manual reconciliation required');continue
-        room=max(0,min(8,orgdata['limits']['scheduledPosts'])-sum(p['status'] in ('scheduled','sending') for p in cp))
+        room=max(0,min(10,orgdata['limits']['scheduledPosts'])-sum(p['status'] in ('scheduled','sending') for p in cp))
         planned=list(slots(now,cp))[:room]
+        if smoke:
+            due=now+timedelta(minutes=3)
+            count=sum(bool(p.get('dueAt')) and p['status'] in ('scheduled','sending','sent') and datetime.fromisoformat(p['dueAt'].replace('Z','+00:00')).astimezone(TZ).date()==due.astimezone(TZ).date() for p in cp)
+            if count>=2 or room==0:raise BufferError('Live smoke test would exceed queue or daily limit')
+            planned=[due.isoformat()]
         for due in planned:
             row=db.execute('''SELECT c.* FROM content c WHERE c.week>=? AND NOT EXISTS
               (SELECT 1 FROM deliveries d WHERE d.content_id=c.id AND d.channel_id=?) ORDER BY c.week,c.id LIMIT 1''',
@@ -194,7 +200,7 @@ def report(db,root=RUNTIME):
     return output
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('command',choices=['run','generate','report','inspect']);parser.add_argument('--graphics-only',action='store_true');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('command',choices=['run','generate','report','inspect','smoke','status']);parser.add_argument('--graphics-only',action='store_true');args=parser.parse_args()
     db=connect();config_path=RUNTIME/'config.json';config=json.loads(config_path.read_text()) if config_path.exists() else {}
     try:
         with lock(db):
@@ -203,10 +209,14 @@ def main():
                 key=os.environ.get('BUFFER_API_KEY')
                 if not key:raise BufferError('Buffer credential is missing')
                 api=Buffer(key,db);orgs=api.organizations();print(json.dumps([{'organization':o,'channels':api.channels(o['id'])} for o in orgs],indent=2))
-            if args.command=='run':
+            if args.command=='status':
+                api=Buffer(os.environ.get('BUFFER_API_KEY',''),db)
+                posts=api.posts(config['organization_id'],config['channel_ids']);reconcile(db,posts)
+                print(json.dumps(posts,indent=2))
+            if args.command in ('run','smoke'):
                 if not config.get('enabled'):event(db,'blocked','Publishing not enabled; authentication and account validation required')
                 elif not os.environ.get('BUFFER_API_KEY'):raise BufferError('Buffer credential is missing')
-                else:replenish(db,Buffer(os.environ['BUFFER_API_KEY'],db),config)
+                else:replenish(db,Buffer(os.environ['BUFFER_API_KEY'],db),config,smoke=args.command=='smoke')
     except Exception as e:
         # Error types are logged, but secrets, HTTP bodies, and arbitrary exception strings are not.
         event(db,'failure',str(e) if isinstance(e,BufferError) else type(e).__name__)

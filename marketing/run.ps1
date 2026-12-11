@@ -1,4 +1,4 @@
-param([ValidateSet('run','generate','report','inspect')][string]$Command = 'run')
+param([ValidateSet('run','generate','report','inspect','smoke','status')][string]$Command = 'run')
 $ErrorActionPreference = 'Stop'
 $runtime = Join-Path $PSScriptRoot 'runtime'
 $env:PYTHONPATH = Join-Path $PSScriptRoot '..\..\.deps'

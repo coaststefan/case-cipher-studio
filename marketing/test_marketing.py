@@ -60,14 +60,14 @@ class Tests(unittest.TestCase):
             root=Path(td);db=self.setup_db(root);api=FakeBuffer();now=datetime(2026,12,10,13,tzinfo=timezone.utc)
             replenish(db,api,CONFIG,now,root);count=api.creates
             replenish(db,api,CONFIG,now,root)
-            self.assertEqual(count,8);self.assertEqual(api.creates,count);db.close()
+            self.assertEqual(count,10);self.assertEqual(api.creates,count);db.close()
     def test_lost_write_response_reconciles_without_duplicate(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);db=self.setup_db(root);api=FakeBuffer();api.fail=True;now=datetime(2026,12,10,13,tzinfo=timezone.utc)
             with self.assertRaises(AmbiguousWrite):replenish(db,api,CONFIG,now,root)
             self.assertEqual(db.execute('SELECT status FROM deliveries').fetchone()[0],'unknown')
             api.fail=False;replenish(db,api,CONFIG,now,root)
-            self.assertEqual(api.creates,8);db.close()
+            self.assertEqual(api.creates,10);db.close()
     def test_unresolved_intent_blocks_channel(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);db=self.setup_db(root);api=FakeBuffer()
@@ -87,5 +87,13 @@ class Tests(unittest.TestCase):
             api.saved=[{'id':str(i),'channelId':'t1','text':'Existing campaign','status':'scheduled','dueAt':'2026-12-11T17:00:00Z'} for i in range(10)]
             replenish(db,api,CONFIG,datetime(2026,12,10,13,tzinfo=timezone.utc),root)
             self.assertEqual(api.creates,0);self.assertEqual(len(api.saved),10);db.close()
+    def test_live_test_creates_only_one_and_respects_daily_cap(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);db=self.setup_db(root);api=FakeBuffer();now=datetime(2026,12,10,13,tzinfo=timezone.utc)
+            replenish(db,api,CONFIG,now,root,smoke=True)
+            self.assertEqual(api.creates,1)
+            api.saved.append({'id':'external','channelId':'t1','text':'Existing campaign','status':'scheduled','dueAt':'2026-12-10T19:00:00Z'})
+            with self.assertRaises(BufferError):replenish(db,api,CONFIG,now,root,smoke=True)
+            self.assertEqual(api.creates,1);db.close()
 
 if __name__=='__main__':unittest.main()
