@@ -81,6 +81,12 @@ class Tests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     with lock(other):pass
             db.close();other.close()
+    def test_status_refresh_preserves_collected_metrics(self):
+        with tempfile.TemporaryDirectory() as td:
+            root=Path(td);db=self.setup_db(root)
+            post={'id':'p1','channelId':'t1','text':'#CC2026120701','status':'sent','metrics':[{'type':'views','value':12}]}
+            reconcile(db,[post]);del post['metrics'];reconcile(db,[post])
+            self.assertEqual(json.loads(db.execute('SELECT metrics FROM snapshots').fetchone()[0])[0]['value'],12);db.close()
     def test_full_queue_preserved(self):
         with tempfile.TemporaryDirectory() as td:
             root=Path(td);db=self.setup_db(root);api=FakeBuffer()

@@ -65,7 +65,7 @@ class Buffer:
             if statuses: inputs['filter']['status']=statuses
             fields='metrics { type value unit } metricsUpdatedAt' if metrics else ''
             data=self.gql('''query($input:PostsInput!,$after:String) { posts(first:100,after:$after,input:$input) {
-              edges { node { id text status dueAt channelId externalLink sentAt schedulingType '''+fields+''' } }
+              edges { node { id text status dueAt channelId externalLink sentAt schedulingType error { message supportUrl } '''+fields+''' } }
               pageInfo { hasNextPage endCursor }
             } }''',{'input':inputs,'after':cursor})['posts']
             result.extend(x['node'] for x in data['edges'])

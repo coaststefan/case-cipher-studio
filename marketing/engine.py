@@ -31,6 +31,7 @@ def connect(root=RUNTIME):
       CREATE TABLE IF NOT EXISTS events(at REAL, kind TEXT, detail TEXT);
       CREATE TABLE IF NOT EXISTS requests(at REAL);
       CREATE TABLE IF NOT EXISTS snapshots(post_id TEXT PRIMARY KEY, channel_id TEXT, content_id TEXT, status TEXT, metrics TEXT, observed REAL);
+      CREATE TABLE IF NOT EXISTS remote_posts(post_id TEXT PRIMARY KEY, body TEXT, observed REAL);
       CREATE TABLE IF NOT EXISTS leases(name TEXT PRIMARY KEY, owner TEXT, expires REAL);
     ''');db.commit();return db
 
@@ -95,7 +96,11 @@ def reconcile(db, posts):
         db.execute('''INSERT INTO deliveries(content_id,channel_id,status,post_id,due,updated) VALUES (?,?,?,?,?,?)
           ON CONFLICT(content_id,channel_id) DO UPDATE SET status=excluded.status,post_id=excluded.post_id,due=excluded.due,updated=excluded.updated''',
           (cid,post['channelId'],post['status'],post['id'],post.get('dueAt'),time.time()))
-        db.execute('INSERT OR REPLACE INTO snapshots VALUES (?,?,?,?,?,?)',(post['id'],post['channelId'],cid,post['status'],json.dumps(post.get('metrics')),time.time()))
+        previous=db.execute('SELECT metrics,observed FROM snapshots WHERE post_id=?',(post['id'],)).fetchone()
+        metrics=json.dumps(post.get('metrics')) if 'metrics' in post or not previous else previous['metrics']
+        observed=time.time() if 'metrics' in post or not previous else previous['observed']
+        db.execute('INSERT OR REPLACE INTO snapshots VALUES (?,?,?,?,?,?)',(post['id'],post['channelId'],cid,post['status'],metrics,observed))
+        db.execute('INSERT OR REPLACE INTO remote_posts VALUES (?,?,?)',(post['id'],json.dumps(post),time.time()))
     db.commit()
 
 def slots(now, posts, hours=(12,19), horizon=6):
@@ -195,6 +200,13 @@ def report(db,root=RUNTIME):
     parts.append('; '.join(comparisons) if comparisons else 'Keep a balanced format mix until at least five posts per format on the same channel have 100 observed views. No unsupported performance claims.')
     parts.append('\n## Recent worker events')
     for row in db.execute('SELECT * FROM events ORDER BY at DESC LIMIT 12'):parts.append(f"- {row['kind']}: {row['detail']}")
+    parts.append('\n## Publication evidence')
+    for row in db.execute('SELECT body FROM remote_posts ORDER BY observed DESC LIMIT 30'):
+        post=json.loads(row['body'])
+        if post.get('externalLink'):parts.append(f"- {post['id']}: {post['status']} at {post.get('sentAt')} — {post['externalLink']}")
+        if post.get('error'):parts.append(f"- {post['id']}: {post['error'].get('message')} ({post['error'].get('supportUrl') or 'no support link'})")
+    # Keep a consistent backup, including WAL changes, after every completed run.
+    backup=sqlite3.connect(root/'state-backup.sqlite');db.backup(backup);backup.close()
     directory=root/'reports';directory.mkdir(exist_ok=True,parents=True)
     output='\n\n'.join(parts)+'\n';(directory/f'{now.date()}.md').write_text(output,encoding='utf-8');(directory/'latest.md').write_text(output,encoding='utf-8')
     return output
