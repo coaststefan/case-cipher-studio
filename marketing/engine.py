@@ -126,6 +126,7 @@ def replenish(db,api,config,now=None,root=RUNTIME):
     if orgdata['limits']['channels']>3:raise BufferError('Free-plan verification required: organization allows more than three channels')
     active=[c for c in channels if eligible(c,config)]
     if not active: raise BufferError('No authorized, connected automatic-publishing channels')
+    api.monthly_budget=800*min(len(active),3)
     posts=api.posts(org,[c['id'] for c in active]);reconcile(db,posts)
     for channel in active:
         cp=[p for p in posts if p['channelId']==channel['id']]

@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from datetime import datetime,timezone
 from unittest.mock import patch
-from buffer_api import AmbiguousWrite,BufferError
+from buffer_api import AmbiguousWrite,BufferError,Buffer
 from puzzles import make,validate,fingerprint
 from engine import connect,generate,eligible,slots,reconcile,replenish,lock
 
@@ -23,6 +23,9 @@ class FakeBuffer:
         return p
 
 class Tests(unittest.TestCase):
+    def test_malformed_credential_is_rejected_without_network(self):
+        for key in ('','\x16','Bearer not-a-key','a'*20+'\n'+ 'b'):
+            with self.assertRaises(BufferError):Buffer(key)
     def test_many_puzzles_and_unique_content(self):
         seen=set()
         for w in ['2026-12-07','2026-12-14','2026-12-21','2026-12-28']:

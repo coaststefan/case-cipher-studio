@@ -12,13 +12,15 @@ class AmbiguousWrite(BufferError): pass
 
 class Buffer:
     def __init__(self, key, db=None):
-        self.key=key; self.db=db; self.calls=0
+        self.key=key.strip(); self.db=db; self.calls=0; self.monthly_budget=800
+        if len(self.key)<16 or any(ord(c)<33 or ord(c)>126 for c in self.key):
+            raise BufferError('Saved API key has an invalid format; repeat secure credential setup')
 
     def request(self, url, body, headers, mutation=False):
         if self.calls>=30: raise BufferError('Per-run request budget exhausted')
         if self.db:
             count=self.db.execute("SELECT count(*) FROM requests WHERE at > ?",(time.time()-30*86400,)).fetchone()[0]
-            if count>=800: raise BufferError('Conservative 800-request rolling monthly budget exhausted')
+            if count>=self.monthly_budget: raise BufferError('Conservative rolling monthly request budget exhausted')
             self.db.execute('INSERT INTO requests(at) VALUES (?)',(time.time(),));self.db.commit()
         self.calls+=1
         req=urllib.request.Request(url,data=body,headers={**headers,'Authorization':'Bearer '+self.key},method='POST')
@@ -27,7 +29,15 @@ class Buffer:
         except urllib.error.HTTPError as e:
             # Never include raw server responses or headers in logs.
             if mutation and e.code>=500: raise AmbiguousWrite('Buffer write outcome unknown; reconcile before retry') from None
-            raise BufferError(f'Buffer HTTP {e.code}; defer to next scheduled run') from None
+            detail=''
+            if e.code==400:
+                raw=e.read(2000).decode('utf-8',errors='replace').replace(self.key,'[redacted]')
+                try:
+                    errors=json.loads(raw).get('errors',[])
+                    detail='; '+('; '.join(str(x.get('message','')) for x in errors)[:500] if errors else raw[:500])
+                    detail=detail.replace(self.key,'[redacted]')
+                except (ValueError,AttributeError):detail='; '+raw[:500]
+            raise BufferError(f'Buffer HTTP {e.code}'+detail+'; defer to next scheduled run') from None
         except (OSError,TimeoutError,ValueError):
             if mutation: raise AmbiguousWrite('Buffer write outcome unknown; reconcile before retry') from None
             raise BufferError('Buffer connection or response failed; defer to next scheduled run') from None
